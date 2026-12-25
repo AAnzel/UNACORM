@@ -1,173 +1,536 @@
-import struct;
-import random;
-import numpy;
+import json
+import random
+from pathlib import Path
 
-L = 19 # 2^19 = 524,288 = max number of oligos L=00010011
-N = 12 # Length of segment in bytes (not including segment number)
-t = {
-    "0": "a", # lowercase a,c = zero bit.
-    "1": "G",
-    "a": "c",
-    "G": "T",
-    "c": "a",
-    "T": "G",
-}
-# Initialize; keep homopolymer runs < 4
+import numpy
+
+# =========================================================
+# CONFIGURATION
+# =========================================================
+
+L = 19  # Address length in bases
+N = 12  # Number of bytes per oligo
+DATA_LENGTH = N * 8  # 96 data bases
+OLIGO_LENGTH = L + DATA_LENGTH  # 115 bases
+
+f = "CTACACGACGCTCTTCCGATCT"
+r = "AGATCGGAAGAGCGGTTCAGCA"
+
+MAX_OLIGOS = 2**L
+Max_Length = MAX_OLIGOS * N * 8
+
+METADATA_FILE = Path(__file__).resolve().parent / "dna_codec_metadata.json"
+
+# =========================================================
+# NUCLEOTIDE ENCODING
+# =========================================================
+
+t = {"0": "a", "1": "G", "a": "c", "G": "T", "c": "a", "T": "G"}
+
+# History of the previous three nucleotides.
 u1 = ""
 u2 = ""
-u3 = "" 
-f="CTACACGACGCTCTTCCGATCT" # forward 'universal' sequencing & amplification
-r="AGATCGGAAGAGCGGTTCAGCA" # reverse 22-mer primer
-n=0
-Max_Length = (2**N)*L*8
-#converts the adress of a block of information into pb
+u3 = ""
+
+
+def reset_encoder():
+    """Reset nucleotide history."""
+
+    global u1, u2, u3
+
+    u1 = ""
+    u2 = ""
+    u3 = ""
+
+
+def encode_bit(x):
+    """
+    Convert a binary bit into a DNA nucleotide.
+
+    0 -> a or c
+    1 -> G or T
+
+    Randomly selects synonymous nucleotides and
+    prevents homopolymer runs of four or more.
+    """
+
+    global u1, u2, u3
+
+    u = t[x]
+
+    if random.randint(0, 1):
+        u = t[u]
+
+    if u == u1 and u == u2 and u == u3:
+        u = t[u]
+
+    u1 = u2
+    u2 = u3
+    u3 = u
+
+    return u
+
+
+# =========================================================
+# INTEGER / BYTE TO DNA
+# =========================================================
+
+
 def int2bp(param):
-    global u1
-    global u2
-    global u3
-    b = '{0:032b}'.format(param)
+    """
+    Convert integer to 19 DNA bases.
+
+    Address bits are encoded LSB first.
+    """
+
+    if param < 0 or param >= MAX_OLIGOS:
+        raise ValueError("Address outside supported range")
+
+    b = format(param, "032b")
+
     p = ""
-    for i in range(31, 32-L-1, -1):
-        x =  b[i]
-        u = t[x]
-        if random.randint(0,1):   
-            u = t[u]
-        if u == u1 and u == u2 and u == u3:
-            u = t[u]
-        u1 = u2 
-        u2 = u3 
-        u3 = u # Shift previous base string
-        p = p+u
+
+    for i in range(31, 32 - L - 1, -1):
+        p += encode_bit(b[i])
+
     return p
 
-def byt2bp(param): # convert rightmost 8 bits (MSB first byte) to 8 bp
-    global u1
-    global u2
-    global u3
-    b = '{0:032b}'.format(param)
+
+def byt2bp(param):
+    """
+    Convert byte to 8 DNA bases.
+
+    Data bits are encoded MSB first.
+    """
+
+    if param < 0 or param > 255:
+        raise ValueError("Byte outside valid range")
+
+    b = format(param, "032b")
+
     p = ""
-    for i in range(24, 32, 1):
-        x = b[i]
-        u = t[x]
-        if random.randint(0,1):
-            u = t[u]
-        if u == u1 and u == u2 and u == u3:
-            u = t[u]
-        u1 = u2 
-        u2 = u3 
-        u3 = u # Shift previous base string
-        p = p+u
+
+    for i in range(24, 32):
+        p += encode_bit(b[i])
+
     return p
+
 
 def bits2byte(param):
+    """
+    Convert Boolean bits to an integer byte.
+
+    The first Boolean is the least significant bit.
+    """
+
     value = 0
+
     for i in range(len(param)):
         if param[i]:
             value |= 1 << i
-    # print(value)
+
     return value
+
+
+# =========================================================
+# METADATA MANAGEMENT
+# =========================================================
+
+
+def get_metadata_filename(string_file_name=None):
+    """
+    Always return the same metadata file location,
+    independently of the input filename or working directory.
+    """
+    return METADATA_FILE
+
+
+def save_metadata(string_file_name, metadata):
+    """
+    Overwrite metadata on every encoding operation.
+    """
+    filename = get_metadata_filename()
+
+    with open(filename, "w") as file:
+        json.dump(metadata, file, indent=4)
+
+
+def load_metadata(string_file_name):
+    """
+    Always load metadata from the fixed metadata file.
+    """
+
+    filename = get_metadata_filename()
+
+    if not filename.exists():
+        raise FileNotFoundError("Metadata file not found: " + str(filename))
+
+    with open(filename) as file:
+        metadata = json.load(file)
+
+    return metadata
+
+
+# =========================================================
+# ENCODING
+# =========================================================
 
 
 def encode(string_file_name, numpy_boolean_array):
+    """
+    Encode a Boolean array into DNA oligos.
+
+    Parameters
+    ----------
+    string_file_name:
+        Metadata filename prefix. Can be an empty string.
+
+    numpy_boolean_array:
+        Input Boolean array.
+
+    Returns
+    -------
+    list:
+        List of DNA oligo sequences.
+    """
+
+    reset_encoder()
+
     output_text = []
-    output_string = f+int2bp(0)
+
+    original_length = len(numpy_boolean_array)
+
+    if original_length > Max_Length:
+        print("Input exceeds maximum encoding capacity.")
+        print("Truncating input.")
+
+        numpy_boolean_array = numpy_boolean_array[:Max_Length]
+
+        original_length = len(numpy_boolean_array)
+
+    output_string = f + int2bp(0)
+
     n = 0
-    if (len(numpy_boolean_array) > Max_Length):
-        print('the input data exceeds the maximum length the algorithm can encode')
-        print('will truncate to the maximum length in order to continue with the encoding')
-        numpy_boolean_array = numpy_boolean_array[0: Max_Length-1]
-    for i in range(0, len(numpy_boolean_array), 8):
-        chunk = numpy_boolean_array[i:i+8]
+
+    # Encode input bytes.
+    for i in range(0, original_length, 8):
+        chunk = numpy_boolean_array[i : i + 8]
+
         bytedata = bits2byte(chunk)
+
         output_string += byt2bp(bytedata)
-        n+=1
+
+        n += 1
+
+        # Complete oligo after 12 bytes.
         if n % N == 0:
-            #we put this in a file, the address
             output_string += r
+
             output_text.append(output_string)
-            output_string = f+int2bp(n//N)
-            #print(n//N)
-    for k in range(n%N, N):
-        output_string += byt2bp(random.randint(0,255))
-        # pad last data line to keep all oligos same size.
+
+            # Start next oligo.
+            output_string = f + int2bp(n // N)
+
+    # Pad final oligo with random bytes.
+    # This deliberately creates one final oligo,
+    # even if the input ended on an exact 12-byte boundary.
+
+    for k in range(n % N, N):
+        output_string += byt2bp(random.randint(0, 255))
+
     output_string += r
+
     output_text.append(output_string)
+
+    # Save metadata.
+    metadata = {
+        "original_length": original_length,
+        "number_of_oligos": len(output_text),
+        "segment_size": N,
+        "address_length": L,
+        "oligo_length": OLIGO_LENGTH,
+    }
+
+    save_metadata(string_file_name, metadata)
+
     return output_text
-       
-def testbit2byte(string_file_name):
-    inarray = numpy.load(string_file_name)
-    firstbyte = []
-    firstbyte = inarray[8:16]
-    print(firstbyte)
-    result = bits2byte(firstbyte)
-    print(result)
-    print(byt2bp(result))
 
-#encode('', "Ulysses.npy")
-#testbit2byte("Ulysses.npy")
-# print(len(int2bp(5)))
 
-#converts DNA strings to int
+# =========================================================
+# DNA TO INTEGER / BYTE / BOOLEAN
+# =========================================================
+
+
 def bp2int(param):
+    """
+    Convert address DNA bases to integer.
+
+    Address encoding is LSB first.
+    """
+
     value = 0
-    for i in range(len(param)):
-        char = param[i]
-        if char == "G" or char == "T":
+
+    for i, char in enumerate(param):
+        if char in ("G", "T"):
             value |= 1 << i
+
+        elif char not in ("a", "c", "A", "C"):
+            raise ValueError("Invalid nucleotide: " + char)
+
     return value
-#converts DNA strings to byte
+
+
 def bp2byt(param):
+    """
+    Convert 8 DNA bases into a byte.
+
+    Data encoding is MSB first.
+    """
+
+    if len(param) != 8:
+        raise ValueError("A byte must contain exactly 8 bases")
+
     value = 0
-    for i in range(len(param)):
-        char = param[i]
-        if char == "G" or char == "T":
-            value |= 1 << len(param) -i-1
-            # value |= 1 << i
+
+    for i, char in enumerate(param):
+        if char in ("G", "T"):
+            value |= 1 << (7 - i)
+
+        elif char not in ("a", "c", "A", "C"):
+            raise ValueError("Invalid nucleotide: " + char)
+
     return value
-#converts DNA strings to boolean 
+
+
 def bp2bool(byte, result_array):
-    for k in range(len(byte)-1, -1, -1):
+    """
+    Convert DNA bases into Boolean bits.
+
+    DNA data is MSB first.
+    Original Boolean data is LSB first.
+    """
+
+    for k in range(len(byte) - 1, -1, -1):
         char = byte[k]
-        if char == "G" or char == "T":
+
+        if char in ("G", "T"):
             result_array.append(True)
-        else:
+
+        elif char in ("a", "c", "A", "C"):
             result_array.append(False)
 
+        else:
+            raise ValueError("Invalid nucleotide: " + char)
+
+
+# =========================================================
+# ADDRESS EXTRACTION AND VALIDATION
+# =========================================================
+
+
 def get_address(oligo):
-    data1 = oligo[len(f): -len(r)]
-    address = data1[0:L-1]
+    """
+    Extract the address from an oligo.
+    """
+
+    if not oligo.startswith(f):
+        raise ValueError("Missing forward primer")
+
+    if not oligo.endswith(r):
+        raise ValueError("Missing reverse primer")
+
+    data = oligo[len(f) : -len(r)]
+
+    if len(data) != OLIGO_LENGTH:
+        raise ValueError("Incorrect oligo length: " + str(len(data)))
+
+    address = data[:L]
+
     return bp2int(address)
 
+
 def verify_segments_order(input_list):
-    input_list.sort(key = get_address)
-    for i in range(len(input_list)):
-        if get_address(input_list[i]) != i:
-            print('oligo at position')
+    """
+    Sort oligos by address and verify that all addresses
+    are present exactly once.
+
+    Returns True if all addresses are consecutive.
+    """
+
+    input_list.sort(key=get_address)
+
+    valid = True
+
+    for i, oligo in enumerate(input_list):
+        address = get_address(oligo)
+
+        if address != i:
+            print("Segment error. Expected:", i, "Found:", address)
+
+            valid = False
+
+    return valid
+
+
+# =========================================================
+# DECODING
+# =========================================================
 
 
 def decode(string_file_name, input_list):
-    result_array = []
-    for data in input_list:
-        if data.startswith(f) and data.endswith(r):
-            data1 = data[len(f): -len(r)]
-            #address = data1[0:L-1]
-            bytes = data1[L:]
-            for n in range(0,96,8):
-                chunk = bytes[n : n+8]
-                # Convert all characters in the data chunk to bool values
-                bp2bool(chunk, result_array)
-        else:
-            print('Malformed data found', data[:60])
-    return result_array
-    
-def compare_input_with_output(input, output):
-    input_array = numpy.load(input)
-    output_array = numpy.load(output) 
-    print(len(input_array), len(output_array))
-    minl = min(len(input_array), Max_Length - 1)
-    l = numpy.array_equal(input_array[:minl], output_array[:minl])
-    print(input_array[16:24], output_array[16:24], l)
+    """
+    Decode DNA oligos into a Boolean array.
 
-# output = encode('', "The_Picture_of_Dorian_Gray.npy")    
-# decode('', output)
-# compare_input_with_output("The_Picture_of_Dorian_Gray.npy", "decode.npy")
+    Missing oligos are replaced with 96 False bits.
+    Duplicate oligos are ignored (first occurrence retained).
+    Malformed oligos are skipped.
+
+    The original length is retrieved from metadata.
+
+    Returns:
+        List of Boolean values.
+    """
+
+    # Load metadata
+    metadata = load_metadata(string_file_name)
+
+    original_length = metadata["original_length"]
+    expected_oligos = metadata["number_of_oligos"]
+
+    # Store valid oligos using their addresses
+    valid_oligos = {}
+
+    for oligo in input_list:
+        try:
+            address = get_address(oligo)
+
+            if address >= expected_oligos:
+                print("Unexpected oligo address:", address)
+                continue
+
+            if address in valid_oligos:
+                print("Duplicate oligo detected:", address)
+                continue
+
+            valid_oligos[address] = oligo
+
+        except ValueError as error:
+            print("Malformed oligo:", error)
+            continue
+
+    result_array = []
+
+    missing_addresses = []
+
+    # Reconstruct data in the original address order
+    for address in range(expected_oligos):
+        if address not in valid_oligos:
+            # Missing oligo: preserve its position with 96 zero bits
+            print("Missing oligo:", address)
+
+            missing_addresses.append(address)
+
+            result_array.extend([False] * DATA_LENGTH)
+
+            continue
+
+        oligo = valid_oligos[address]
+
+        data = oligo[len(f) : -len(r)]
+
+        # Remove address
+        data = data[L:]
+
+        # Decode 12 bytes (96 bits)
+        for i in range(0, DATA_LENGTH, 8):
+            chunk = data[i : i + 8]
+
+            bp2bool(chunk, result_array)
+
+    # Remove random padding
+    result_array = result_array[:original_length]
+
+    if missing_addresses:
+        print(
+            "Decoding completed with",
+            len(missing_addresses),
+            "missing oligos:",
+            missing_addresses,
+        )
+    else:
+        print("Decoding completed successfully. No missing oligos.")
+
+    return numpy.asarray(result_array, dtype=bool)
+
+
+# =========================================================
+# TESTING AND COMPARISON
+# =========================================================
+
+
+def testbit2byte(string_file_name):
+
+    inarray = numpy.load(string_file_name)
+
+    firstbyte = inarray[8:16]
+
+    print(firstbyte)
+
+    result = bits2byte(firstbyte)
+
+    print(result)
+
+    print(byt2bp(result))
+
+
+def compare_input_with_output(input, output):
+
+    input_array = numpy.load(input)
+
+    output_array = numpy.load(output)
+
+    print(len(input_array), len(output_array))
+
+    equal = numpy.array_equal(input_array, output_array)
+
+    print(input_array[16:24], output_array[16:24], equal)
+
+
+# =========================================================
+# ROUND-TRIP TEST
+# =========================================================
+
+if __name__ == "__main__":
+    print("Starting DNA codec test...")
+
+    # Generate test data.
+    original = numpy.random.randint(0, 2, 100000).astype(bool)
+
+    print("Original length:", len(original))
+
+    # Encode.
+    encoded = encode("", original)
+
+    print("Number of oligos:", len(encoded))
+
+    print("Oligo length:", len(encoded[0]))
+
+    # Shuffle oligos to simulate sequencing reads.
+    random.shuffle(encoded)
+
+    # Decode.
+    decoded = decode("", encoded)
+
+    decoded = numpy.array(decoded, dtype=bool)
+
+    print("Decoded length:", len(decoded))
+
+    # Compare.
+    identical = numpy.array_equal(original, decoded)
+
+    print("Original and decoded identical:", identical)
+
+    if identical:
+        print("SUCCESS: DNA codec round-trip test passed!")
+    else:
+        print("ERROR: DNA codec round-trip test failed!")
