@@ -23,7 +23,7 @@ dependencies:
   - plotly
   - bitarray
   - bitstring
-  - galois
+  - galois==0.4.9
   - pathos
   - cython
 
