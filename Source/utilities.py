@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import time
+import traceback
 
 import bitarray as ba
 import mesa_call
@@ -150,8 +151,6 @@ def remove_cached_data():
                         )
                     #  print('Successfully removed old data from uploaded' +
                     #        ' directory')
-                else:
-                    pass
 
 
 @st.cache_data
@@ -378,7 +377,7 @@ def tuple_pipeline(
         None,
         None,
     ]
-    list_decoded = list_encoded
+    list_decoded = list_encoded.copy()
     list_decoded[2] = "Decoding"
     np_decoded_dna_sequences = np.array([])
     dict_error_results = {
@@ -502,20 +501,23 @@ def tuple_pipeline(
     mp_decoding_process.join()  # Wait for the process to finish
 
     # In case there is error with decoding and we get None
-    if not isinstance(np_decoded_dna_sequences, np.ndarray):
-        np_decoded_dna_sequences = np.array([])
-
-    if mp_decoding_process.exitcode != 0 or len(np_decoded_dna_sequences) == 0:
+    if mp_decoding_process.exitcode != 0 or np_decoded_dna_sequences is None:
         print(
-            "Subprocess decoding failed with exit code: ",
+            "Subprocess decoding failed with exit code:",
             mp_decoding_process.exitcode,
         )
+
+        np_decoded_dna_sequences = np.array([], dtype=bool)
+
         return (
             list_encoded,
             list_decoded,
             np_decoded_dna_sequences,
             dict_error_results,
         )
+
+    # Ensure the result is a NumPy Boolean array.
+    np_decoded_dna_sequences = np.asarray(np_decoded_dna_sequences, dtype=bool)
 
     int_time_decoding = time.time() - int_start_time
 
@@ -693,34 +695,38 @@ def run_capturing_process(mp_queue, function_target, tuple_args):
     original_stdout = sys.stdout
     original_stderr = sys.stderr
 
-    # Redirect stdout and stderr to capture output
-    sys.stdout = io.StringIO()
-    sys.stderr = io.StringIO()
+    captured_stdout = io.StringIO()
+    captured_stderr = io.StringIO()
 
     try:
-        # Call the encode/decode function and capture its return value
-        np_list_generated_seq = function_target(*tuple_args)
+        sys.stdout = captured_stdout
+        sys.stderr = captured_stderr
 
-        # Send the result (which can be any Python object) to the queue
-        mp_queue.put(("result", np_list_generated_seq))  # Send result back
+        result = function_target(*tuple_args)
 
-        # Capture output and error messages
-        output = sys.stdout.getvalue()
-        error_output = sys.stderr.getvalue()
+        output = captured_stdout.getvalue()
+        error_output = captured_stderr.getvalue()
 
-        # Send captured stdout and stderr to the queue
         if output:
             mp_queue.put(("stdout", output))
+
         if error_output:
             mp_queue.put(("stderr", error_output))
 
-    except Exception as e:
-        print(f"Error during processing: {e}", file=sys.stderr)
+        mp_queue.put(("result", result))
+
+    except Exception:
+        error_output = traceback.format_exc()
+        mp_queue.put(("stderr", error_output))
+
+        # Ensure the process has a non-zero exit code.
+        raise
+
     finally:
-        # Signal completion with a sentinel value
-        mp_queue.put(("done", None))  # Send a done signal to indicate finish
         sys.stdout = original_stdout
         sys.stderr = original_stderr
+
+        mp_queue.put(("done", None))
 
 
 def print_output(mp_queue):
@@ -736,16 +742,25 @@ def print_output(mp_queue):
         list or np.array: returns a list or np.array, as defined in
         np_list_encode_decode function
     """
+    result = None
+
     while True:
         try:
             recv_type, recv_value = mp_queue.get()
+
             if recv_type == "stdout":
-                print(recv_value, end="")
+                print(recv_value, end="", flush=True)
+
             elif recv_type == "stderr":
-                print(recv_value, end="", file=sys.stderr)
+                print(recv_value, end="", file=sys.stderr, flush=True)
+
             elif recv_type == "result":
-                return recv_value  # Return the result for further use
+                result = recv_value
+
             elif recv_type == "done":
-                break  # Exit loop when done signal is received
+                break
+
         except EOFError:
             break
+
+    return result
