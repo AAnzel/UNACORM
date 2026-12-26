@@ -20,10 +20,10 @@ Thank you for your interest in contributing to our DNA data storage codec evalua
 - The structure of your code should include two main functions:
 
   **Encode Function**
-  - **Function Name:** `encode(file_path, bool_array)`
+  - **Function Name:** `encode(file_path, np_bool_array)`
   - **Parameters:**
     - `file_path`: Path to the file or a NumPy boolean array representing binary data.
-    - `bool_array`: A NumPy boolean array (optional if using file_path, but preferred).
+    - `np_bool_array`: A NumPy boolean array (optional if using file_path, but preferred).
   - **Returns:** A list of DNA strings representing the encoded sequence, where each character is from the alphabet {A, C, G, T}.
 
   **Decode Function**
