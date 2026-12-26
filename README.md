@@ -193,8 +193,6 @@ docker images
 docker rmi -f unacorm-local:stable
 ```
 
-
-
 ### UNACORM Conda Environment
 The platform can also be installed without the docker container. This process requires users to install Anaconda or Miniconda package managers. Users can install Conda using the instructions on the following link [https://docs.anaconda.com/miniconda/#quick-command-line-install](https://docs.anaconda.com/miniconda/#quick-command-line-install). If Conda is installed, the following sequence of instructions (for Linux-based systems) installs all dependencies and runs the dashboard:
 
@@ -224,6 +222,11 @@ streamlit run main.py
 ## License
 
 Licensed under the GNU General Public License, Version 3.0 ([LICENSE](./LICENSE) or https://www.gnu.org/licenses/gpl-3.0.en.html)
+
+
+### Local Integration of Your Own Codec
+
+To see how to locally test your codec in UNACORM, please check [LOCAL_INTEGRATION.md](LOCAL_INTEGRATION.md).
 
 ### Contribution
 
